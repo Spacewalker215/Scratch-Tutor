@@ -1,63 +1,36 @@
 #!/bin/bash
+# Builds the editor and puts it on the live site (the gh-pages branch). Your own branch is left alone.
 set -e
+cd "$(dirname "${BASH_SOURCE[0]}")"
 
-echo "Verifying location of Scratch source is known"
 if [ -z "$SCRATCH_SRC_HOME" ]; then
-    echo "Error: SCRATCH_SRC_HOME environment variable is not set."
+    echo "Error: SCRATCH_SRC_HOME is not set. Open this project in its Codespace or dev container."
+    exit 1
+fi
+if [ -n "$(git status --porcelain)" ]; then
+    echo "There are changes that haven't been committed yet. Run ./6-commit.sh \"What you changed\" first."
     exit 1
 fi
 
-echo "Checking that Scratch has been patched"
-if [ ! -f "$SCRATCH_SRC_HOME/patched" ]; then
-    echo "Scratch has not yet been patched. Run ./0-setup.sh"
-    exit 1
-fi
-
-# allow this script to be run from other locations, despite the
-#  relative file paths used in it
-if [[ $BASH_SOURCE = */* ]]; then
-  cd -- "${BASH_SOURCE%/*}/" || exit
-fi
-
-echo "Commit any changes"
-git add your-scratch-extension
-git add dependencies
-git commit -m "Update"
-git push origin master
-
-echo "Building the Scratch fork"
+./1-test.sh
+./0-setup.sh
 ./2-build.sh
 
-echo "Preparing a gh-pages branch"
-DEVBRANCH=$(git rev-parse --abbrev-ref HEAD)
-if git rev-parse --verify gh-pages >/dev/null 2>&1
-then
-  git checkout gh-pages
-else
-  git checkout -b gh-pages
+echo "Preparing the live site"
+SITE="$(mktemp -d)"
+trap 'git worktree remove --force "$SITE" 2>/dev/null || true' EXIT
+git fetch origin gh-pages
+git worktree add --force --detach "$SITE" origin/gh-pages
+
+rm -rf "$SITE/scratch"
+cp -r "$SCRATCH_SRC_HOME/scratch-gui/build" "$SITE/scratch"
+find "$SITE/scratch" -name '*.map' -delete
+
+git -C "$SITE" add --all --force
+if git -C "$SITE" diff --cached --quiet; then
+    echo "The live site is already up to date"
+    exit 0
 fi
-
-# Fetch latest changes from the remote branch
-echo "Fetching latest changes from remote"
-git fetch origin
-
-# Integrate changes from remote to local
-echo "Integrating changes from remote to local"
-git rebase origin/gh-pages || (echo "Rebase failed, attempting merge"; git merge origin/gh-pages)
-
-echo "Preparing a publish folder"
-if [ -d "scratch" ]
-then
-  rm -rf ./scratch/*
-else
-  mkdir scratch
-fi
-
-echo "Publishing the Scratch fork"
-cp -rf $SCRATCH_SRC_HOME/scratch-gui/build/* ./scratch/.
-git add scratch
-git commit -m "Update"
-git push origin gh-pages
-
-echo "Returning to dev branch"
-git checkout $DEVBRANCH
+git -C "$SITE" -c core.hooksPath=/dev/null commit --quiet -m "Updated site"
+git -C "$SITE" push origin HEAD:gh-pages
+echo "Published. The live site updates in a minute or two."

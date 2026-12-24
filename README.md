@@ -1,66 +1,88 @@
-# Scratch Helper
+# Scratch AI Tutor
 
-An AI-powered tutoring assistant for [Scratch](https://scratch.mit.edu/), the visual programming language by MIT. Scratch Helper sits inside the Scratch editor as a custom extension and gives kids (ages 9-13) guided, conversational help as they build projects -- without just handing them the answer.
+An AI tutor that lives inside the [Scratch](https://scratch.mit.edu/) editor. It helps kids aged 9 to 13 work out their own projects, with hints and questions instead of finished answers.
+
+**[Open the live demo](https://spacewalker215.github.io/Scratch-Tutor/scratch/)**
 
 ## What it does
 
-- **AI Chat** -- Ask questions about your Scratch project and get step-by-step guidance from an AI tutor that encourages exploration over copy-paste solutions.
-- **Block Context** -- The tutor can see which blocks you're already using, so its advice stays relevant to your actual code.
-- **Scratch Block Translator** -- A built-in tab powered by [scratchblocks](https://github.com/scratchblocks/scratchblocks) that renders block notation so you can visualize suggestions.
+- **Knows your project.** The tutor reads the scripts in your project, so it can talk about your sprites, your variables and your bugs.
+- **Gives hints first.** It starts with an idea, then points to the right block, then shows a short snippet with a blank to fill in. Simple questions like "what does this block do?" get a straight answer.
+- **Shows real blocks.** Blocks in the chat look like the ones in the editor, in the same colors, so they are easy to find.
+- **Suggests what to ask next.** Tap a suggestion to keep going.
+- **Translates blocks.** The Block Translator tab, powered by [scratchblocks](https://github.com/scratchblocks/scratchblocks), turns written blocks into pictures.
 
-## Quick Start
+## Using it
 
-1. Press the blue **extension button** (bottom-left corner of the Scratch editor).
-2. Click your extension. A new **"Scratch AI Tutor"** category will appear.
-3. Drag the `Open AI Tutor for sprite [1]` block into your workspace or click it directly. You only need to do this once per session.
-4. A popup window will open. If it doesn't, check your browser's popup-blocker settings.
-5. Choose your AI endpoint (OpenAI or an alternative Azure-hosted model) and paste in your API key.
-6. Start chatting. The **AI Tutor Chat** tab is where you ask questions; the **Scratch Block Translator** tab lets you paste block notation to preview it visually.
+1. Click the **Add Extension** button in the bottom left corner of the editor.
+2. Pick **Scratch AI Tutor**. The tutor opens.
+3. Ask a grown-up to paste in an API key (see below), then press **Start chatting**.
 
-**Video walkthrough:** [Watch on Vimeo](https://vimeo.com/975649020?share=copy)
+Hide the tutor whenever you like. The **AI Tutor** button in the menu bar brings it back.
 
-**Live demo:** [Open Scratch Helper](https://spacewalker215.github.io/Scratch-Tutor/scratch/)
+## API keys
 
-## Prerequisites
+The tutor needs a key for an AI service:
 
-You need an API key from one of the supported providers:
+- **OpenAI**: [get a key here](https://platform.openai.com/api-keys).
+- **Another service**: anything that uses OpenAI's chat format and allows requests from web pages, such as OpenRouter or Groq. You need its web address and a model name.
 
-- **OpenAI** -- [Get a key here](https://platform.openai.com/api-keys)
-- **GitHub Models (Azure AI)** -- Use a GitHub personal access token with the Models scope.
+The key is kept in memory while the page is open and is only sent to the service you picked. Closing or reloading the page forgets it. Set a spending limit on the key if your service has one.
 
-Your key is held in browser memory only and is discarded when the popup window closes. It is never sent anywhere except the AI provider you selected.
+Never put a key in the code. Everything in this project ends up on a public website.
 
-## Local Development (Codespaces)
+## Privacy and safety
 
-If you'd rather run everything locally and keep your API key out of the browser prompt, follow these steps:
+Each question is sent to the AI service along with a description of the project: its scripts, and the names of its sprites, costumes, sounds, variables and lists. The tutor tells kids not to share private details, never asks for them, and points kids to a trusted grown-up if something is wrong.
 
-1. Click the green **Code** button on this repo, select **Codespaces**, and create a new Codespace.
-2. Once the Codespace loads, create a `.env` file in the project root:
-   ```
-   OPEN_AI_APIKEY="your-key-here"
-   ```
-3. In `your-scratch-extension/index.js`, uncomment line 210 to read the key from the environment.
-4. Run the setup scripts in order:
-   ```bash
-   ./0-setup.sh
-   ./1-add-dependency.sh
-   ./5-compile.sh
-   ```
-5. A forwarded port will appear. Click **Open in Browser** (or check the **Ports** tab) to launch the editor.
+If you run this for children, check the rules of the AI service you use. OpenAI, for example, has [requirements for users under 18](https://developers.openai.com/api/docs/guides/safety-checks/under-18-api-guidance), with stricter ones for personal data of children under 13.
 
-## Customization
+## Working on it
 
-All extension logic lives in `your-scratch-extension/index.js`. Edit that file to change the system prompt, swap AI models, adjust token limits, or add new Scratch blocks.
+Open the repo in a Codespace (**Code**, then **Codespaces**) and run:
 
-## Project Structure
-
+```bash
+./5-compile.sh
 ```
-your-scratch-extension/   Extension source (index.js)
-dependencies/             Scratch VM package manifest and lock file
-patches/                  Git patches applied to scratch-vm and scratch-gui
-0-setup.sh ... 5-compile.sh   Build and setup scripts
-```
+
+That adds the tutor to Scratch, builds the editor and serves it on port 8000. Open it from the **Ports** tab. Run it again after changing the code.
+
+| Script | What it does |
+| --- | --- |
+| `0-setup.sh` | Adds the tutor to the copy of Scratch in the Codespace. Safe to run again. |
+| `1-test.sh` | Runs the tests. |
+| `2-build.sh` | Builds the editor. |
+| `3-run-private.sh` | Serves the built editor on port 8000. |
+| `4-publish.sh` | Tests, builds and updates the live site. |
+| `5-compile.sh` | Setup, build and serve in one go. |
+| `6-commit.sh "Message"` | Commits everything with that message and pushes it. |
+
+### Where things are
+
+| File in `your-scratch-extension/` | What it does |
+| --- | --- |
+| `index.js` | The extension and its blocks |
+| `prompt.js` | How the tutor teaches. Change this to change its personality or rules. |
+| `ai-client.js` | Talks to the AI service. The default model is set at the top. |
+| `project-context.js` | Describes the project for the tutor |
+| `panel.js`, `styles.js` | The tutor's window |
+| `message-view.js`, `notation.js` | Draw replies and Scratch blocks |
+| `blocks.js` | The wording and color of every block |
+
+`patches/` holds the small changes made to Scratch itself, and `scratch-updates/` decides which package versions it is built with.
+
+### Updating packages
+
+The tutor has no npm packages of its own. Scratch does, and the copy of it in the Codespace is from March 2023. `scratch-updates/` lists current versions of the packages that end up in the page people visit, and the build uses those in place of the old ones.
+
+To update one:
+
+1. Change its version in `scratch-updates/package.json`.
+2. Run `npm install` in that folder.
+3. Run `./5-compile.sh`, then open a project, edit a costume and save, to check that the editor still works.
+
+Keep Scratch's own `package.json` and `package-lock.json` out of this repo. They list hundreds of packages that are only needed to develop Scratch itself.
 
 ## License
 
-See [LICENSE](LICENSE) for details.
+See [LICENSE](LICENSE).
