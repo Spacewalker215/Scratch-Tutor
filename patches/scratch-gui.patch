@@ -1,13 +1,13 @@
 diff --git a/src/lib/libraries/extensions/index.jsx b/src/lib/libraries/extensions/index.jsx
-index ba18b91..e316f38 100644
+index ba18b91..0a4167e 100644
 --- a/src/lib/libraries/extensions/index.jsx
 +++ b/src/lib/libraries/extensions/index.jsx
 @@ -1,6 +1,9 @@
  import React from 'react';
  import {FormattedMessage} from 'react-intl';
  
-+import yourExtensionInsetIconURL from './yourextension/your-extension-icon.png';
-+import yourExtensionIconURL from './yourextension/your-extension-background.png';
++import tutorIconURL from './yourextension/your-extension-background.png';
++import tutorInsetIconURL from './yourextension/your-extension-icon.png';
 +
  import musicIconURL from './music/music.png';
  import musicInsetIconURL from './music/music-small.svg';
@@ -17,14 +17,27 @@ index ba18b91..e316f38 100644
  
  export default [
 +    {
-+        name: 'Your Extension',
-+        extensionId: 'yourScratchExtension',
-+        iconURL: yourExtensionIconURL,
-+        insetIconURL: yourExtensionInsetIconURL,
-+        description: 'Your custom Scratch extension',
++        name: 'Scratch AI Tutor',
++        extensionId: 'scratchAIHelper',
++        iconURL: tutorIconURL,
++        insetIconURL: tutorInsetIconURL,
++        description: 'Get friendly help with your project.',
 +        featured: true,
-+        disabled: false
++        internetConnectionRequired: true
 +    },
      {
          name: (
              <FormattedMessage
+diff --git a/webpack.config.js b/webpack.config.js
+index 168faa3..04fa1c3 100644
+--- a/webpack.config.js
++++ b/webpack.config.js
+@@ -133,7 +133,7 @@ module.exports = [
+             new webpack.DefinePlugin({
+                 'process.env.NODE_ENV': '"' + process.env.NODE_ENV + '"',
+                 'process.env.DEBUG': Boolean(process.env.DEBUG),
+-                'process.env.GA_ID': '"' + (process.env.GA_ID || 'UA-000000-01') + '"'
++                'process.env.GA_ID': '"' + (process.env.GA_ID || '') + '"'
+             }),
+             new HtmlWebpackPlugin({
+                 chunks: ['lib.min', 'gui'],
