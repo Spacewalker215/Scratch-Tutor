@@ -1,13 +1,14 @@
 # Dependencies
 node_modules/
-dependencies/node_modules/
 
 # Environment / secrets
 .env
 .env.*
 
-# Claude Code
+# Local assistant files
 .claude/
+CLAUDE.md
+CLAUDE.local.md
 
 # OS files
 .DS_Store
@@ -22,8 +23,3 @@ Thumbs.db
 # Build output
 dist/
 *.log
-npm-debug.log*
-
-# Scratch patches (generated)
-scratch-gui.patch
-scratch-vm.patch
