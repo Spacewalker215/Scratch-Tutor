@@ -319,6 +319,5 @@ module.exports = {
     findBlock,
     findBlockByName,
     isHat,
-    listBlocks,
-    normalize
+    listBlocks
 };

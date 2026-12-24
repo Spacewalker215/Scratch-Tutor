@@ -25,6 +25,7 @@ git worktree add --force --detach "$SITE" origin/gh-pages
 rm -rf "$SITE/scratch"
 cp -r "$SCRATCH_SRC_HOME/scratch-gui/build" "$SITE/scratch"
 find "$SITE/scratch" -name '*.map' -delete
+cp README.md LICENSE "$SITE/" # the README is the front page of the site
 
 git -C "$SITE" add --all --force
 if git -C "$SITE" diff --cached --quiet; then

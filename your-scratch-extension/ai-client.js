@@ -1,10 +1,16 @@
 /**
  * Talks to the AI service, straight from the learner's browser. The API key goes to that service and nowhere else.
  *
- * To change the default model, edit OPENAI_MODEL. OpenAI lists the current ones, and when old ones shut down, at
+ * To change the models, edit the two names below. OpenAI lists the current ones, and when old ones shut down, at
  * https://developers.openai.com/api/docs/deprecations
  */
+const {SUPPORT_MESSAGE, judgeFilter} = require('./safety');
+
 const OPENAI_MODEL = 'gpt-6-luna';
+// For people under 18, OpenAI recommends its newest flagship model, because it has the latest protections:
+// https://developers.openai.com/api/docs/guides/safety-checks/under-18-api-guidance
+const UNDER_18_MODEL = 'gpt-6.3-astra';
+const FILTER_MODEL = 'omni-moderation-latest';
 
 const PROVIDERS = {
     openai: {
@@ -13,7 +19,8 @@ const PROVIDERS = {
         model: OPENAI_MODEL,
         promptRole: 'developer'
     },
-    // Any service that copies OpenAI's chat format, such as OpenRouter, Groq or a school's own server.
+    // Any service that copies OpenAI's chat format, such as a school's own server. Only offered to adults, because most of
+    // these services are only for adults.
     custom: {
         name: 'Another service',
         url: '',
@@ -22,8 +29,9 @@ const PROVIDERS = {
     }
 };
 
-const MAX_REPLY_TOKENS = 2000; // includes the model's private thinking, so well above the length of a reply
+const MAX_REPLY_TOKENS = 3000; // includes the model's private thinking, so well above the length of a reply
 const QUIET_LIMIT = 45000; // milliseconds to wait for the next piece of a reply
+const FILTERED_LIMIT = 120000; // the same for filtered replies, which arrive all at once
 
 /** An error with a message that is ready to show to the learner. `detail` is for the grown-up helping them. */
 class TutorError extends Error {
@@ -36,12 +44,16 @@ class TutorError extends Error {
 
 const isReasoningModel = model => /^(gpt-([5-9]|\d\d)|o\d)/.test(model);
 
-const buildBody = ({provider, model}, messages) => {
-    const body = {model, messages, stream: true};
+const defaultModel = ({filtered}) => (filtered ? UNDER_18_MODEL : OPENAI_MODEL);
+
+const buildBody = ({provider, model, filtered}, messages) => {
+    // The filter only finishes once the whole reply is there, so filtered replies aren't sent in pieces.
+    const body = {model, messages, stream: !filtered};
     if (provider === 'openai') {
         body.max_completion_tokens = MAX_REPLY_TOKENS;
         body.store = false;
         if (isReasoningModel(model)) body.reasoning_effort = 'low';
+        if (filtered) body.moderation = {model: FILTER_MODEL};
     }
     return body;
 };
@@ -49,17 +61,19 @@ const buildBody = ({provider, model}, messages) => {
 /**
  * Checks what was typed into the settings form and fills in the gaps.
  * @param {object} form - provider, key, url and model as typed.
+ * @param {object} rules - what this person can use, from `rulesFor` in safety.js.
  * @returns {object} settings ready for `askTutor`.
  * @throws {TutorError} if something needs fixing.
  */
-const checkSettings = ({provider, key, url, model}) => {
-    const {url: defaultUrl, model: defaultModel, promptRole} = PROVIDERS[provider];
+const checkSettings = ({provider, key, url, model}, rules) => {
+    if (!rules.aiChat || (provider !== 'openai' && !rules.anyService)) throw new TutorError('That isn\'t available.');
     const settings = {
         provider,
-        promptRole,
+        promptRole: PROVIDERS[provider].promptRole,
         key: key.trim(),
-        url: defaultUrl,
-        model: model.trim() || defaultModel
+        url: PROVIDERS[provider].url,
+        model: rules.filtered ? UNDER_18_MODEL : model.trim() || PROVIDERS[provider].model,
+        filtered: rules.filtered
     };
     if (!settings.key) throw new TutorError('Paste an API key first.');
     if (!/^[\x21-\x7e]+$/.test(settings.key)) {
@@ -164,6 +178,20 @@ class ReplyReader {
     }
 }
 
+/** Reads a reply that OpenAI's content filter has checked. Nothing is shown unless the filter says that it's fine. */
+const readFilteredReply = response => response.json().then(message => {
+    const reader = new ReplyReader(() => {});
+    reader.readMessage(message);
+    const verdict = judgeFilter(message.moderation);
+    if (verdict === 'support') return SUPPORT_MESSAGE;
+    if (verdict === 'blocked') throw new TutorError('I can\'t help with that one. Let\'s get back to your Scratch project!');
+    if (verdict !== 'fine') {
+        throw new TutorError('I couldn\'t check that answer, so I won\'t show it. Try again in a minute.',
+            'OpenAI\'s content filter didn\'t return a result.');
+    }
+    return reader.finish();
+});
+
 const readReply = (response, reader, stillAlive) => {
     const type = response.headers.get('content-type') || '';
     if (type.indexOf('application/json') !== -1) {
@@ -208,7 +236,7 @@ const askTutor = ({settings, messages, onText, signal}) => {
         timer = setTimeout(() => {
             timedOut = true;
             request.abort();
-        }, QUIET_LIMIT);
+        }, settings.filtered ? FILTERED_LIMIT : QUIET_LIMIT);
     };
     const stop = () => request.abort();
     if (signal) {
@@ -230,7 +258,7 @@ const askTutor = ({settings, messages, onText, signal}) => {
         signal: request.signal
     }).then(response => {
         stillAlive();
-        if (response.ok) return readReply(response, reader, stillAlive);
+        if (response.ok) return settings.filtered ? readFilteredReply(response) : readReply(response, reader, stillAlive);
         return readError(response).then(error => {
             throw explainFailure(response.status, error);
         });
@@ -249,4 +277,4 @@ const askTutor = ({settings, messages, onText, signal}) => {
     });
 };
 
-module.exports = {OPENAI_MODEL, PROVIDERS, ReplyReader, TutorError, askTutor, buildBody, checkSettings};
+module.exports = {OPENAI_MODEL, PROVIDERS, UNDER_18_MODEL, askTutor, buildBody, checkSettings, defaultModel};

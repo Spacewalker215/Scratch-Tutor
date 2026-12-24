@@ -1,12 +1,23 @@
 /**
- * Scratch AI Tutor: an extension for the Scratch editor that helps kids work out their own projects.
+ * Scratch Tutor: an extension for the Scratch editor that helps people work out their own projects.
  *
- *   panel.js            the tutor's window: settings, chat and Block Translator
- *   prompt.js           what the tutor is told about how to teach
- *   ai-client.js        talks to the AI service
- *   project-context.js  describes the learner's project in words
- *   notation.js         reads block notation and chat formatting
+ *   panel.js            the tutor's window, which puts all of this together
+ *   chat-view.js        messages, buttons and the box to type in
  *   message-view.js     draws replies and Scratch blocks
+ *   translator-view.js  the Block Translator
+ *   settings-view.js    the age question and the key for the AI chat
+ *   safety.js           who can use the AI chat, and what never gets sent
+ *
+ *   helper.js           the Helper, which works without AI
+ *   helper-topics.js    what the Helper knows
+ *   block-help.js       what every block does
+ *   project-checks.js   finds common mistakes
+ *
+ *   ai-client.js        talks to the AI service
+ *   prompt.js           what the AI is told about how to teach
+ *
+ *   project-context.js  writes the learner's project out in words
+ *   notation.js         reads blocks that are written as text
  *   blocks.js           the wording and colors of every Scratch block
  */
 const ArgumentType = require('../../extension-support/argument-type');
@@ -15,7 +26,7 @@ const BlockType = require('../../extension-support/block-type');
 const {LYNX, TILE} = require('./images');
 const TutorPanel = require('./panel');
 
-class ScratchAITutor {
+class ScratchTutor {
     constructor (runtime) {
         this.runtime = runtime;
         this.panel = typeof document === 'undefined' ? null : new TutorPanel(runtime);
@@ -29,7 +40,7 @@ class ScratchAITutor {
         return {
             // Saved projects refer to this id and to the opcodes below, so changing them breaks those projects.
             id: 'scratchAIHelper',
-            name: 'Scratch AI Tutor',
+            name: 'Scratch Tutor',
             color1: '#0fbd8c',
             color2: '#0da57a',
             color3: '#0b8e69',
@@ -39,12 +50,12 @@ class ScratchAITutor {
                 {
                     opcode: 'openTutor',
                     blockType: BlockType.COMMAND,
-                    text: 'open AI tutor'
+                    text: 'open tutor'
                 },
                 {
                     opcode: 'openChatPopup',
                     blockType: BlockType.COMMAND,
-                    text: 'open AI tutor for sprite [SpriteIdx]',
+                    text: 'open tutor for sprite [SpriteIdx]',
                     arguments: {
                         SpriteIdx: {
                             type: ArgumentType.NUMBER,
@@ -72,4 +83,4 @@ class ScratchAITutor {
     }
 }
 
-module.exports = ScratchAITutor;
+module.exports = ScratchTutor;

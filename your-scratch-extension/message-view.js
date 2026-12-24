@@ -116,10 +116,13 @@ const drawBlock = block => {
     return [note, element];
 };
 
+/** Draws blocks that are written as text. */
+const drawScripts = code => make('div.scripts', {tabindex: 0, role: 'img', 'aria-label': `Scratch blocks: ${code.trim()}`},
+    parseScripts(code).map(script => make('div.script', null, script.map(drawBlock))));
+
 /** Draws a snippet of blocks, with a link to open it in the Block Translator. */
 const drawSnippet = (code, onOpen) => make('div.snippet', null,
-    make('div.scripts', {tabindex: 0, role: 'img', 'aria-label': `Scratch blocks: ${code.trim()}`},
-        parseScripts(code).map(script => make('div.script', null, script.map(drawBlock)))),
+    drawScripts(code),
     onOpen ? make('button.link', {type: 'button', onClick: () => onOpen(code.trim())}, 'Open in Block Translator') : null
 );
 
@@ -170,4 +173,4 @@ const drawMessage = (bubble, text, {unfinished = false, onOpenSnippet = null} = 
     return suggestions;
 };
 
-module.exports = {drawMessage, make, makeIcon};
+module.exports = {drawMessage, drawScripts, make, makeIcon};

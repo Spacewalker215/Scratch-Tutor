@@ -13,7 +13,8 @@ GUI="$SCRATCH_SRC_HOME/scratch-gui"
 
 echo "Resetting the Scratch files this project changes"
 git -C "$VM" checkout -- package.json package-lock.json webpack.config.js src/extension-support/extension-manager.js
-git -C "$GUI" checkout -- webpack.config.js src/lib/libraries/extensions/index.jsx
+git -C "$GUI" checkout -- webpack.config.js src/lib/libraries/extensions/index.jsx \
+    src/components/cards/cards.jsx src/containers/cards.jsx src/containers/tips-library.jsx
 
 echo "Adding the tutor to Scratch"
 git -C "$VM" apply "$DIR/patches/scratch-vm.patch"

@@ -1,11 +1,13 @@
 const assert = require('node:assert/strict');
 const test = require('node:test');
 
-const {OPENAI_MODEL, askTutor, buildBody, checkSettings} = require('../your-scratch-extension/ai-client');
+const {OPENAI_MODEL, UNDER_18_MODEL, askTutor, buildBody, checkSettings} = require('../your-scratch-extension/ai-client');
 const {SYSTEM_PROMPT, buildMessages} = require('../your-scratch-extension/prompt');
+const {SUPPORT_MESSAGE, rulesFor} = require('../your-scratch-extension/safety');
 
+const [CHILD, TEEN, ADULT] = [10, 14, 30].map(age => rulesFor(age, 'America/Chicago'));
 const form = extra => Object.assign({provider: 'openai', key: ' test-key ', url: '', model: ''}, extra);
-const settings = checkSettings(form());
+const settings = checkSettings(form(), ADULT);
 const chunk = (content, finish = null) =>
     `data: ${JSON.stringify({choices: [{delta: {content}, finish_reason: finish}]})}\n\n`;
 
@@ -39,24 +41,24 @@ test('requests use the current OpenAI settings', () => {
     assert.equal(body.store, false);
     assert.ok(body.max_completion_tokens);
     assert.ok(!('max_tokens' in body), 'max_tokens is no longer accepted');
-    assert.ok(!('reasoning_effort' in buildBody(checkSettings(form({model: 'gpt-4.1'})), [])));
+    assert.ok(!('reasoning_effort' in buildBody(checkSettings(form({model: 'gpt-4.1'}), ADULT), [])));
 });
 
 test('other services only get the parts of the format they all understand', () => {
-    const custom = checkSettings(form({provider: 'custom', url: 'https://example.com/v1/', model: 'llama'}));
+    const custom = checkSettings(form({provider: 'custom', url: 'https://example.com/v1/', model: 'llama'}), ADULT);
     assert.equal(custom.url, 'https://example.com/v1/chat/completions');
     assert.deepEqual(Object.keys(buildBody(custom, [])).sort(), ['messages', 'model', 'stream']);
 });
 
 test('mistakes in the settings are caught', () => {
     const custom = extra => form(Object.assign({provider: 'custom', url: 'https://example.com', model: 'm'}, extra));
-    assert.throws(() => checkSettings(form({key: '  '})), /Paste an API key/);
-    assert.throws(() => checkSettings(form({key: 'abc def'})), /space or an unusual character/);
-    assert.throws(() => checkSettings(custom({url: 'example'})), /full web address/);
-    assert.throws(() => checkSettings(custom({url: 'http://example.com'})), /https/);
-    assert.throws(() => checkSettings(custom({url: 'javascript:alert(1)'})), /https/);
-    assert.throws(() => checkSettings(custom({model: ''})), /name of the model/);
-    assert.doesNotThrow(() => checkSettings(custom({url: 'http://localhost:11434/v1'})));
+    assert.throws(() => checkSettings(form({key: '  '}), ADULT), /Paste an API key/);
+    assert.throws(() => checkSettings(form({key: 'abc def'}), ADULT), /space or an unusual character/);
+    assert.throws(() => checkSettings(custom({url: 'example'}), ADULT), /full web address/);
+    assert.throws(() => checkSettings(custom({url: 'http://example.com'}), ADULT), /https/);
+    assert.throws(() => checkSettings(custom({url: 'javascript:alert(1)'}), ADULT), /https/);
+    assert.throws(() => checkSettings(custom({model: ''}), ADULT), /name of the model/);
+    assert.doesNotThrow(() => checkSettings(custom({url: 'http://localhost:11434/v1'}), ADULT));
 });
 
 test('streamed replies are put back together, wherever they were split', async t => {
@@ -139,4 +141,69 @@ test('the project is sent as information, and cannot pretend to be a question', 
     assert.equal(content.match(/<\/project>/g).length, 1);
     assert.equal(content.match(/<question>/g).length, 1);
     assert.ok(content.endsWith('<question>\nWhy?\n</question>'));
+});
+
+// ---- People under 18 ----
+
+const teenSettings = checkSettings(form(), TEEN);
+const checked = (...names) => ({
+    type: 'moderation_results',
+    results: [{flagged: names.length > 0, categories: names.reduce((all, name) => Object.assign(all, {[name]: true}), {})}]
+});
+const teenReply = (content, moderation) => [JSON.stringify({
+    choices: [{message: {content}, finish_reason: 'stop'}],
+    moderation
+})];
+const askAsTeen = extra => ask(Object.assign({settings: teenSettings}, extra));
+
+test('children cannot set up the AI chat, and teenagers can only use OpenAI with its filter', () => {
+    assert.throws(() => checkSettings(form(), CHILD), /isn't available/);
+    assert.throws(() => checkSettings(form({provider: 'custom', url: 'https://example.com', model: 'm'}), TEEN), /isn't available/);
+    const sneaky = checkSettings(form({model: 'gpt-3.5-turbo'}), TEEN);
+    assert.equal(sneaky.model, UNDER_18_MODEL);
+    const body = buildBody(sneaky, []);
+    assert.deepEqual(body.moderation, {model: 'omni-moderation-latest'});
+    assert.equal(body.stream, false);
+    assert.equal(body.store, false);
+    assert.ok(!('moderation' in buildBody(settings, [])));
+});
+
+test('teenagers see an answer once the filter has checked it, and never before', async t => {
+    fakeService(t, teenReply('Try a loop!', {input: checked(), output: checked('violence')}), {type: 'application/json'});
+    const shown = [];
+    assert.equal((await askAsTeen({onText: text => shown.push(text)})).text, 'Try a loop!');
+    assert.deepEqual(shown, []);
+});
+
+test('teenagers never see an answer that was blocked or not checked', async t => {
+    const secret = 'SECRET ANSWER';
+    const cases = [
+        [{input: checked(), output: checked('sexual')}, /can't help with that one/],
+        [{input: checked('hate'), output: checked()}, /can't help with that one/],
+        [{input: checked(), output: {type: 'error', message: 'busy'}}, /couldn't check that answer/],
+        [undefined, /couldn't check that answer/]
+    ];
+    for (const [moderation, expected] of cases) {
+        fakeService(t, teenReply(secret, moderation), {type: 'application/json'});
+        const shown = [];
+        await assert.rejects(askAsTeen({onText: text => shown.push(text)}), error => expected.test(error.message) &&
+            !`${error.message}${error.detail}`.includes(secret));
+        assert.deepEqual(shown, []);
+        t.mock.restoreAll();
+    }
+    // A reply that arrives in pieces hasn't been checked either.
+    fakeService(t, [chunk(secret, 'stop')]);
+    const shown = [];
+    await assert.rejects(askAsTeen({onText: text => shown.push(text)}));
+    assert.deepEqual(shown, []);
+});
+
+test('an answer about self-harm turns into a message about where to get help', async t => {
+    fakeService(t, teenReply('Something worrying', {input: checked(), output: checked('self-harm')}), {type: 'application/json'});
+    assert.equal((await askAsTeen()).text, SUPPORT_MESSAGE);
+});
+
+test('the tutor is told who the chat is for', () => {
+    assert.match(SYSTEM_PROMPT, /only for people aged 13 and over/);
+    assert.doesNotMatch(SYSTEM_PROMPT, /aged 9|9 year old/);
 });

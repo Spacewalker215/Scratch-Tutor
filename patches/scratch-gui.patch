@@ -1,3 +1,62 @@
+diff --git a/src/components/cards/cards.jsx b/src/components/cards/cards.jsx
+index b691698..f5601df 100644
+--- a/src/components/cards/cards.jsx
++++ b/src/components/cards/cards.jsx
+@@ -380,7 +380,6 @@ const Cards = props => {
+                                     />
+                                 )
+                             )}
+-                            {steps[step].trackingPixel && steps[step].trackingPixel}
+                         </div>
+                         <NextPrevButtons
+                             expanded={expanded}
+diff --git a/src/containers/cards.jsx b/src/containers/cards.jsx
+index 9777a5a..0e8d57a 100644
+--- a/src/containers/cards.jsx
++++ b/src/containers/cards.jsx
+@@ -19,7 +19,6 @@ import {
+ 
+ import CardsComponent from '../components/cards/cards.jsx';
+ import {loadImageData} from '../lib/libraries/decks/translate-image.js';
+-import {notScratchDesktop} from '../lib/isScratchDesktop';
+ 
+ class Cards extends React.Component {
+     componentDidMount () {
+@@ -54,7 +53,7 @@ const mapStateToProps = state => ({
+     isRtl: state.locales.isRtl,
+     locale: state.locales.locale,
+     dragging: state.scratchGui.cards.dragging,
+-    showVideos: notScratchDesktop()
++    showVideos: false // the videos come from another company, which counts who watches them
+ });
+ 
+ const mapDispatchToProps = dispatch => ({
+diff --git a/src/containers/tips-library.jsx b/src/containers/tips-library.jsx
+index 5ed0beb..6bd34ca 100644
+--- a/src/containers/tips-library.jsx
++++ b/src/containers/tips-library.jsx
+@@ -7,7 +7,6 @@ import decksLibraryContent from '../lib/libraries/decks/index.jsx';
+ import tutorialTags from '../lib/libraries/tutorial-tags';
+ 
+ import analytics from '../lib/analytics';
+-import {notScratchDesktop} from '../lib/isScratchDesktop';
+ 
+ import LibraryComponent from '../components/library/library.jsx';
+ 
+@@ -63,11 +62,10 @@ class TipsLibrary extends React.PureComponent {
+     render () {
+         const decksLibraryThumbnailData = Object.keys(decksLibraryContent)
+             .filter(id => {
+-                if (notScratchDesktop()) return true; // Do not filter anything in online editor
+                 const deck = decksLibraryContent[id];
+-                // Scratch Desktop doesn't want tutorials with `requiredProjectId`
++                // These open a project from the Scratch website, which this site can't do
+                 if (deck.hasOwnProperty('requiredProjectId')) return false;
+-                // Scratch Desktop should not load tutorials that are _only_ videos
++                // Videos are turned off (see cards.jsx), so leave out tutorials that are _only_ videos
+                 if (deck.steps.filter(s => s.title).length === 0) return false;
+                 // Allow any other tutorials
+                 return true;
 diff --git a/src/lib/libraries/extensions/index.jsx b/src/lib/libraries/extensions/index.jsx
 index ba18b91..0a4167e 100644
 --- a/src/lib/libraries/extensions/index.jsx
@@ -12,18 +71,17 @@ index ba18b91..0a4167e 100644
  import musicIconURL from './music/music.png';
  import musicInsetIconURL from './music/music-small.svg';
  
-@@ -47,6 +50,15 @@ import gdxforConnectionIconURL from './gdxfor/gdxfor-illustration.svg';
+@@ -47,6 +50,14 @@ import gdxforConnectionIconURL from './gdxfor/gdxfor-illustration.svg';
  import gdxforConnectionSmallIconURL from './gdxfor/gdxfor-small.svg';
  
  export default [
 +    {
-+        name: 'Scratch AI Tutor',
++        name: 'Scratch Tutor',
 +        extensionId: 'scratchAIHelper',
 +        iconURL: tutorIconURL,
 +        insetIconURL: tutorInsetIconURL,
 +        description: 'Get friendly help with your project.',
-+        featured: true,
-+        internetConnectionRequired: true
++        featured: true
 +    },
      {
          name: (

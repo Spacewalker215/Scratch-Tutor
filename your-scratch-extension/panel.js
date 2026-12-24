@@ -1,31 +1,39 @@
 /**
- * The tutor's window inside the Scratch editor: a button in the menu bar and a panel with the settings, the chat and
- * the Block Translator.
+ * The tutor's window inside the Scratch editor: a button in the menu bar, and a panel with three tabs. The Helper is always
+ * there and uses no AI. The Block Translator is too. The AI chat only shows up once somebody has turned it on.
  */
-const {OPENAI_MODEL, PROVIDERS, askTutor, checkSettings} = require('./ai-client');
-const {LYNX} = require('./images');
+const {askTutor} = require('./ai-client');
+const {ChatView, makeFace} = require('./chat-view');
+const {Helper} = require('./helper');
 const {drawMessage, make, makeIcon} = require('./message-view');
-const {chooseTarget, describeProject, listTargets, nameOf} = require('./project-context');
+const {ScriptWriter, chooseTarget, describeProject, listTargets, nameOf} = require('./project-context');
 const {buildMessages} = require('./prompt');
+const {SUPPORT_MESSAGE, hidePrivateDetails, isAiChatLocked, needsGrownUp, saysTooYoung, lockAiChat} = require('./safety');
+const SettingsView = require('./settings-view');
 const styles = require('./styles');
+const TranslatorView = require('./translator-view');
 
-const HOST_ID = 'scratch-ai-tutor';
-const TRANSLATOR = 'https://scratchblocks.github.io/#?style=scratch3&script=';
-const MAX_QUESTION = 2000;
+const HOST_ID = 'scratch-tutor';
 const MIN_WIDTH = 300;
 const MIN_HEIGHT = 340;
 const MENU_BAR = 48; // height of Scratch's menu bar, which should always stay reachable
 
 const ICONS = {
     settings: 'M4 7h9m5 0h2M4 17h2m5 0h9M15.5 4.5v5M8.5 14.5v5',
-    minimize: 'M6 9l6 6 6-6',
-    send: 'M12 19V5M5.5 11.5L12 5l6.5 6.5',
-    stop: 'M7 7h10v10H7z'
+    minimize: 'M6 9l6 6 6-6'
 };
 
-const makeFace = () => make('img.face', {src: LYNX, alt: '', draggable: 'false'});
-
 const clamp = (value, low, high) => Math.max(low, Math.min(value, Math.max(low, high)));
+
+/** A damaged project shouldn't stop anybody from getting help. */
+const tryToRead = (read, otherwise) => {
+    try {
+        return read();
+    } catch (error) {
+        console.warn('Scratch Tutor could not read the project:', error); // eslint-disable-line no-console
+        return otherwise;
+    }
+};
 
 class TutorPanel {
     /**
@@ -33,10 +41,10 @@ class TutorPanel {
      */
     constructor (runtime) {
         this.runtime = runtime;
-        this.settings = null; // holds the API key, in memory only: closing or reloading the page forgets it
-        this.history = [];
-        this.targetId = null; // null follows whichever sprite is open in the editor
-        this.reply = null; // the reply being written, if there is one
+        this.targetId = null; // the sprite to look at. Null follows whichever one is open in the editor
+        this.helper = new Helper(runtime, () => this.targetId);
+        this.settings = null; // for the AI chat. Holds the key, in memory only: reloading the page forgets it
+        this.history = []; // what has been said in the AI chat
         this.frame = null; // where the panel is on the screen
 
         const old = document.getElementById(HOST_ID);
@@ -57,10 +65,10 @@ class TutorPanel {
             type: 'button',
             'aria-expanded': 'false',
             onClick: () => this.toggle()
-        }, makeFace(), 'AI Tutor');
+        }, makeFace(), 'Tutor');
 
         this.spriteMenu = make('select', {
-            'aria-label': 'Sprite the tutor looks at',
+            'aria-label': 'Sprite to look at',
             onChange: () => {
                 this.targetId = this.spriteMenu.value || null;
             }
@@ -69,55 +77,57 @@ class TutorPanel {
         ['pointerdown', 'focus'].forEach(event => {
             this.spriteMenu.addEventListener(event, () => this.refreshSprites());
         });
-
-        this.restartButton = make('button.link.new-chat', {
-            type: 'button',
-            onClick: () => {
-                this.restart();
-                this.question.focus();
-            }
-        }, 'New chat');
         this.settingsButton = this.makeIconButton('settings', 'Settings', () => this.showSettings());
         const header = make('div.header', null,
             makeFace(),
             make('div.title', null,
-                make('strong', null, 'Scratch AI Tutor'),
+                make('strong', null, 'Scratch Tutor'),
                 make('label.looking', null, 'Looking at', this.spriteMenu)),
             this.settingsButton,
             this.makeIconButton('minimize', 'Hide the tutor', () => this.close()));
 
-        this.chatTab = this.makeTab('Chat', () => this.showTab('chat'));
-        this.blocksTab = this.makeTab('Block Translator', () => this.showTab('blocks'));
-        this.tabs = make('div.tabs', null,
-            make('div', {role: 'tablist'}, this.chatTab, this.blocksTab), this.restartButton);
-
-        this.messages = make('div.messages', {tabindex: '0', role: 'group', 'aria-label': 'Chat with the tutor'});
-        this.question = make('textarea', {
-            rows: '1',
-            maxlength: MAX_QUESTION,
+        this.helperView = new ChatView({
+            label: 'Helper',
+            placeholder: 'Ask about Scratch...',
+            smallPrint: 'The Helper isn\'t an AI. It runs on your computer and doesn\'t send anything.',
+            onAsk: text => this.askHelper(text)
+        });
+        this.aiView = new ChatView({
+            label: 'AI chat',
             placeholder: 'Ask about your project...',
-            'aria-label': 'Your question',
-            onInput: () => this.updateComposer(),
-            onKeydown: event => {
-                // Enter also confirms a word in Japanese, Chinese and Korean keyboards. Leave that alone.
-                if (event.key !== 'Enter' || event.shiftKey || event.isComposing) return;
-                event.preventDefault();
-                if (!this.reply) this.ask(this.question.value);
-            }
+            smallPrint: 'I\'m an AI, so I can be wrong. Don\'t share your real name, school or address.',
+            onAsk: text => this.askAi(text)
         });
-        this.sendButton = make('button.send', {
+        this.translator = new TranslatorView({getMyBlocks: () => this.writeBlocks()});
+        this.settingsView = new SettingsView({
+            onSave: settings => this.turnOnAi(settings),
+            onHelper: () => this.showTab('helper'),
+            onTurnOff: () => this.turnOffAi()
+        });
+
+        this.tabs = {
+            helper: {label: 'Helper', view: this.helperView},
+            ai: {label: 'AI chat', view: this.aiView},
+            blocks: {label: 'Block Translator', view: this.translator}
+        };
+        Object.keys(this.tabs).forEach(name => {
+            const tab = this.tabs[name];
+            tab.button = make('button.tab', {
+                type: 'button',
+                role: 'tab',
+                'aria-selected': 'false',
+                onClick: () => this.showTab(name)
+            }, tab.label);
+        });
+        const eachTab = part => Object.keys(this.tabs).map(name => part(this.tabs[name]));
+        this.restartButton = make('button.link.new-chat', {
             type: 'button',
-            onClick: () => (this.reply ? this.reply.stop() : this.ask(this.question.value))
-        });
-        this.chatView = make('div.view', {role: 'tabpanel', 'aria-label': 'Chat'},
-            this.messages,
-            make('div.composer', null,
-                make('div.box', null, this.question, this.sendButton),
-                make('p.small-print', null,
-                    'I\'m an AI, so I can be wrong. Don\'t share your real name, school or address.')));
-        this.blocksView = make('div.view', {role: 'tabpanel', 'aria-label': 'Block Translator', hidden: true});
-        this.settingsView = make('div.settings', {hidden: true});
-        this.announcer = make('div.for-screen-readers', {'aria-live': 'polite'});
+            onClick: () => {
+                if (this.tab === 'ai') this.restartAi();
+                else this.restartHelper();
+                this.tabs[this.tab].view.focus();
+            }
+        }, 'New chat');
 
         const edges = [['left', 'edge-left'], ['top', 'edge-top'], ['corner', 'edge-corner']]
             .map(([side, name]) => {
@@ -127,23 +137,21 @@ class TutorPanel {
             });
         this.makeDraggable(header, 'move');
 
-        this.panel = make('section.panel', {hidden: true, role: 'dialog', 'aria-label': 'Scratch AI Tutor'},
-            edges, header, this.tabs, this.chatView, this.blocksView, this.settingsView, this.announcer);
+        this.panel = make('section.panel', {hidden: true, role: 'dialog', 'aria-label': 'Scratch Tutor'},
+            edges, header,
+            make('div.tabs', null, make('div', {role: 'tablist'}, eachTab(({button}) => button)), this.restartButton),
+            eachTab(({view}) => view.element),
+            this.settingsView.element);
         this.root.appendChild(this.launcher);
         this.root.appendChild(this.panel);
 
-        this.updateComposer();
-        this.restart();
-        this.showSettings();
+        this.restartHelper();
+        this.showTab('helper');
     }
 
     makeIconButton (icon, label, onClick) {
         return make('button.icon-button', {type: 'button', title: label, 'aria-label': label, onClick},
             makeIcon(ICONS[icon]));
-    }
-
-    makeTab (label, onClick) {
-        return make('button.tab', {type: 'button', role: 'tab', 'aria-selected': 'false', onClick}, label);
     }
 
     /**
@@ -177,6 +185,8 @@ class TutorPanel {
         if (typeof targetId !== 'undefined') this.targetId = targetId;
         this.refreshSprites();
         if (this.isOpen) return;
+        // The project may have been loaded since the last hello.
+        if (!this.helperView.hasStarted) this.restartHelper();
         this.panel.hidden = false;
         this.launcher.setAttribute('aria-expanded', 'true');
         this.place(this.frame);
@@ -194,8 +204,10 @@ class TutorPanel {
     }
 
     focusFirstField () {
-        const field = this.settingsView.hidden ? this.question : this.settingsView.querySelector('.secret');
-        if (field) field.focus();
+        // On a tablet this would bring up the keyboard and cover half of the screen.
+        if (!this.isOpen || window.matchMedia('(pointer: coarse)').matches) return;
+        if (this.settingsView.element.hidden) this.tabs[this.tab].view.focus();
+        else this.settingsView.focus();
     }
 
     /** Puts the panel somewhere it fits on the screen, starting in the bottom right corner. */
@@ -248,29 +260,33 @@ class TutorPanel {
         });
     }
 
-    showTab (tab) {
-        const isChat = tab === 'chat';
-        this.settingsView.hidden = true;
-        this.tabs.hidden = false;
-        this.chatView.hidden = !isChat;
-        this.blocksView.hidden = isChat;
-        this.chatTab.setAttribute('aria-selected', String(isChat));
-        this.blocksTab.setAttribute('aria-selected', String(!isChat));
-        this.restartButton.hidden = !isChat;
-        this.settingsButton.hidden = false;
-        // The translator is another website, so it is only loaded once somebody wants it.
-        if (!isChat && !this.blocksView.firstChild) this.openTranslator('when flag clicked\nsay [Hello!]');
-        if (isChat) this.question.focus();
+    /** Shows one of the tabs. */
+    showTab (name) {
+        this.tab = name;
+        Object.keys(this.tabs).forEach(other => {
+            const {button, view} = this.tabs[other];
+            view.element.hidden = other !== name;
+            button.setAttribute('aria-selected', String(other === name));
+        });
+        this.tabs.ai.button.hidden = !this.settings;
+        this.restartButton.hidden = name === 'blocks';
+        this.settingsView.element.hidden = true;
+        this.settingsButton.hidden = isAiChatLocked();
+        this.focusFirstField();
     }
 
-    openTranslator (code) {
-        this.blocksView.textContent = '';
-        this.blocksView.appendChild(make('iframe', {
-            src: TRANSLATOR + encodeURIComponent(code),
-            title: 'Block Translator',
-            sandbox: 'allow-scripts allow-same-origin allow-popups allow-downloads',
-            referrerpolicy: 'no-referrer'
-        }));
+    showSettings () {
+        if (isAiChatLocked()) return;
+        if (this.aiView.stop) this.aiView.stop();
+        this.settingsView.show(this.settings);
+        Object.keys(this.tabs).forEach(name => {
+            this.tabs[name].view.element.hidden = true;
+            this.tabs[name].button.setAttribute('aria-selected', 'false');
+        });
+        this.restartButton.hidden = true;
+        this.settingsButton.hidden = true;
+        this.settingsView.element.hidden = false;
+        this.focusFirstField();
     }
 
     refreshSprites () {
@@ -286,251 +302,148 @@ class TutorPanel {
         this.spriteMenu.value = this.targetId || '';
     }
 
-    // ---- Settings ----
-
-    showSettings () {
-        if (this.reply) this.reply.stop();
-        const saved = this.settings || {provider: 'openai', key: '', url: '', model: ''};
-        const isCustom = () => custom.checked;
-        const openai = make('input', {type: 'radio', name: 'provider', onChange: () => update()});
-        const custom = make('input', {type: 'radio', name: 'provider', onChange: () => update()});
-        const field = (label, props, hint) => {
-            // Not a password box on purpose: browsers offer to save those, which is risky on a shared computer.
-            const input = make(props.secret ? 'input.secret' : 'input', Object.assign({
-                type: 'text',
-                autocomplete: 'off',
-                autocapitalize: 'off',
-                spellcheck: 'false'
-            }, props, {secret: null}));
-            const row = make('div.field', null, make('label', null, label, input), hint ? make('small', null, hint) : null);
-            return {input, row};
-        };
-
-        const key = field('API key', {secret: true, placeholder: 'Paste it here'});
-        const url = field('Web address', {placeholder: 'https://openrouter.ai/api/v1'},
-            'Works with any service that uses OpenAI\'s chat format, like OpenRouter or Groq.');
-        const model = field('Model', {});
-        const keyLink = make('small', null, 'Get one from ',
-            make('a', {
-                href: 'https://platform.openai.com/api-keys',
-                target: '_blank',
-                rel: 'noopener noreferrer'
-            }, 'platform.openai.com/api-keys'));
-        key.row.appendChild(keyLink);
-        const wrong = make('p.wrong', {role: 'alert', hidden: true});
-        // Most people never need to pick a model, so it stays out of the way until asked for.
-        let showModel = Boolean(saved.model) && saved.model !== OPENAI_MODEL;
-        const modelButton = make('button.link', {
-            type: 'button',
-            onClick: () => {
-                showModel = true;
-                update();
-                model.input.focus();
+    /** Draws an answer. Its blocks can be opened in the Block Translator. */
+    draw (bubble, text, unfinished = false) {
+        return drawMessage(bubble, text, {
+            unfinished,
+            onOpenSnippet: code => {
+                this.translator.open(code);
+                this.showTab('blocks');
             }
-        }, 'Change the AI model');
-
-        const update = () => {
-            url.row.hidden = !isCustom();
-            keyLink.hidden = isCustom();
-            model.row.hidden = !isCustom() && !showModel;
-            modelButton.hidden = !model.row.hidden;
-            model.input.placeholder = isCustom() ? 'The model\'s name' : OPENAI_MODEL;
-        };
-        const save = () => {
-            try {
-                this.settings = checkSettings({
-                    provider: isCustom() ? 'custom' : 'openai',
-                    key: key.input.value,
-                    url: url.input.value,
-                    model: model.input.value
-                });
-            } catch (error) {
-                wrong.textContent = error.message;
-                wrong.hidden = false;
-                return;
-            }
-            this.settingsView.textContent = '';
-            if (!this.history.length) this.restart();
-            this.showTab('chat');
-        };
-
-        openai.checked = saved.provider !== 'custom';
-        custom.checked = !openai.checked;
-        key.input.value = saved.key;
-        if (custom.checked) url.input.value = saved.url;
-        if (saved.model !== OPENAI_MODEL) model.input.value = saved.model;
-        [key, url, model].forEach(({input}) => input.addEventListener('keydown', event => {
-            if (event.key === 'Enter' && !event.isComposing) save();
-        }));
-        update();
-
-        this.settingsView.textContent = '';
-        [
-            make('h2', null, this.settings ? 'Settings' : 'Hi! Let\'s get set up'),
-            make('p', null, 'Ask a grown-up to help with this part.'),
-            make('fieldset', null,
-                make('legend', null, 'AI service'),
-                make('div.switch', null,
-                    make('label', null, openai, make('span', null, PROVIDERS.openai.name)),
-                    make('label', null, custom, make('span', null, PROVIDERS.custom.name)))),
-            url.row, key.row, model.row, wrong,
-            make('div.actions', null,
-                make('button.primary', {type: 'button', onClick: save}, this.settings ? 'Save' : 'Start chatting'),
-                this.settings ? make('button.secondary', {type: 'button', onClick: () => this.forgetKey()}, 'Forget key') :
-                    null),
-            modelButton,
-            make('div.good-to-know', null,
-                make('strong', null, 'Good to know'),
-                make('ul', null,
-                    make('li', null, 'The tutor is an AI, not a person. It can make mistakes.'),
-                    make('li', null, 'Questions and the project\'s blocks and names are sent to the AI service you pick, ' +
-                        'so leave out private things like full names and addresses.'),
-                    make('li', null, 'The key is only kept while this page is open.')))
-        ].forEach(part => this.settingsView.appendChild(part));
-
-        this.chatView.hidden = true;
-        this.blocksView.hidden = true;
-        this.tabs.hidden = !this.settings;
-        this.chatTab.setAttribute('aria-selected', 'false');
-        this.blocksTab.setAttribute('aria-selected', 'false');
-        this.restartButton.hidden = true;
-        this.settingsButton.hidden = true;
-        this.settingsView.hidden = false;
-        if (this.isOpen) this.focusFirstField();
+        });
     }
 
-    forgetKey () {
+    /** Writes out the scripts of the sprite being looked at, for the Block Translator. */
+    writeBlocks () {
+        return tryToRead(() => {
+            const target = chooseTarget(this.runtime, this.targetId);
+            const scripts = target ? new ScriptWriter(this.runtime, target).scripts() : [];
+            return scripts.join('\n\n') || '// This sprite doesn\'t have any blocks yet.';
+        }, '// The blocks could not be read.');
+    }
+
+    // ---- The Helper ----
+
+    restartHelper () {
+        this.helper.restart();
+        this.helperView.clear();
+        this.showAnswer(this.helperView.addMessage('tutor'), () => this.helper.greeting());
+    }
+
+    /**
+     * Asks the Helper something.
+     * @param {string} question - what was typed, or the button that was pressed.
+     * @param {function(): object} [getAnswer] - gives the answer, if a button already knows it.
+     */
+    askHelper (question, getAnswer = () => this.helper.answer(question)) {
+        const bubble = this.helperView.startTurn(question);
+        this.showAnswer(bubble, getAnswer);
+        this.helperView.announce(bubble.textContent);
+    }
+
+    showAnswer (bubble, getAnswer) {
+        const {text, choices} = tryToRead(getAnswer, {
+            text: 'I had trouble reading your project just now. Try again, or ask me something else.',
+            choices: [{label: 'Start again', next: () => this.helper.greeting()}]
+        });
+        this.draw(bubble, text);
+        this.helperView.addChoices(choices.map(({label}) => label), (label, index) => this.askHelper(label, choices[index].next));
+    }
+
+    // ---- The AI chat ----
+
+    turnOnAi (settings) {
+        this.settings = settings;
+        if (!this.history.length) this.restartAi();
+        this.showTab('ai');
+    }
+
+    /** Turns the AI chat off, and forgets the key and everything that was said. */
+    turnOffAi () {
         this.settings = null;
-        this.restart();
-        this.showSettings();
+        this.restartAi();
+        this.showTab('helper');
     }
 
-    // ---- Chatting ----
-
-    restart () {
-        if (this.reply) this.reply.stop();
+    restartAi () {
+        if (this.aiView.stop) this.aiView.stop();
         this.history = [];
-        this.messages.textContent = '';
-        this.turn = this.messages;
-        const bubble = this.addMessage('tutor');
-        drawMessage(bubble, 'Hi! I\'m your Scratch tutor. I can see your blocks, so ask me anything about your ' +
+        this.aiView.clear();
+        this.draw(this.aiView.addMessage('tutor'), 'Hi! I\'m an AI tutor. I can see your blocks, so ask me anything about your ' +
             'project. I\'ll help you work it out!');
         const target = chooseTarget(this.runtime, this.targetId);
-        const hasScripts = target && target.blocks.getScripts().length > 0;
-        this.addChoices(hasScripts ?
+        this.offerQuestions(target && target.blocks.getScripts().length ?
             ['What do my blocks do?', 'Help me find a bug', 'What could I add next?'] :
             ['Give me an idea for a project', 'How do I make my sprite move?', 'What is a hat block?']);
     }
 
-    /**
-     * Starts a question and answer. The question moves to the top with room for the answer below it, so the answer
-     * can be read from its beginning while the rest is still arriving.
-     */
-    startTurn (question) {
-        this.removeChoices();
-        if (this.turn !== this.messages) this.turn.style.minHeight = '';
-        this.turn = make('div.turn');
-        this.messages.appendChild(this.turn);
-        this.addMessage('learner').textContent = question;
-        const bubble = this.addMessage('tutor');
-        this.turn.style.minHeight = `${this.messages.clientHeight - 24}px`;
-        this.messages.scrollTop = this.turn.offsetTop - this.messages.offsetTop - 12;
-        return bubble;
-    }
-
-    addMessage (from) {
-        const bubble = make('div.bubble');
-        this.turn.appendChild(make(`div.message.from-${from}`, null, from === 'tutor' ? makeFace() : null, bubble));
-        return bubble;
-    }
-
-    /** Shows buttons under the last message. Picking one asks that question, unless told to do something else. */
-    addChoices (labels, onPick = label => this.ask(label)) {
-        this.removeChoices();
-        if (!labels.length) return;
-        this.choices = make('div.choices', null, labels.map(label =>
-            make('button.choice', {type: 'button', onClick: () => onPick(label)}, label)));
-        this.turn.appendChild(this.choices);
-    }
-
-    removeChoices () {
-        if (this.choices) this.choices.remove();
-        this.choices = null;
-    }
-
-    updateComposer () {
-        const {question, sendButton} = this;
-        question.style.height = '30px';
-        if (question.scrollHeight > 32) question.style.height = `${Math.min(question.scrollHeight, 120)}px`;
-        const label = this.reply ? 'Stop' : 'Send';
-        if (sendButton.title !== label) {
-            sendButton.title = label;
-            sendButton.setAttribute('aria-label', label);
-            sendButton.textContent = '';
-            sendButton.appendChild(this.reply ? makeIcon(ICONS.stop, '0 0 24 24', 'currentColor') : makeIcon(ICONS.send));
-        }
-        sendButton.disabled = !this.reply && !question.value.trim();
-    }
-
-    describe () {
-        try {
-            return describeProject(this.runtime, this.targetId);
-        } catch (error) {
-            // A damaged project shouldn't stop the learner from asking for help.
-            console.warn('Scratch AI Tutor could not read the project:', error); // eslint-disable-line no-console
-            return 'The project could not be read. Ask the learner to describe their blocks.';
-        }
+    offerQuestions (questions) {
+        this.aiView.addChoices(questions, question => this.askAi(question));
     }
 
     /**
-     * Asks the tutor a question and shows the answer as it arrives.
-     * @param {string} text - the question.
+     * Asks the AI a question and shows the answer as it arrives.
+     * @param {string} typed - the question.
      * @returns {?Promise} settles once the answer is finished.
      */
-    ask (text) {
-        const question = text.trim().slice(0, MAX_QUESTION);
-        if (!question || this.reply) return null;
-        if (!this.settings) {
-            this.showSettings();
+    askAi (typed) {
+        if (this.aiView.stop || !this.settings) return null;
+        if (saysTooYoung(typed)) {
+            this.moveToHelper(typed);
             return null;
         }
+        const question = hidePrivateDetails(typed);
+        const bubble = this.aiView.startTurn(question);
+        if (question !== typed) {
+            bubble.parentNode.before(make('p.taken-out', null, 'I took out something that looked private before sending this.'));
+        }
+        if (needsGrownUp(typed)) {
+            this.draw(bubble, SUPPORT_MESSAGE); // nothing is sent
+            this.aiView.announce(bubble.textContent);
+            return null;
+        }
+        return this.sendToAi(question, bubble);
+    }
 
-        const bubble = this.startTurn(question);
+    /** Somebody has just said that they are too young for the AI chat, so turn it off. What they typed isn't sent. */
+    moveToHelper (typed) {
+        lockAiChat();
+        this.turnOffAi();
+        this.askHelper(typed, () => {
+            const answer = this.helper.answer(typed);
+            return Object.assign(answer, {text: 'Thanks for telling me! The AI chat is for older kids and grown-ups, so I\'ve ' +
+                `turned it off, and I didn't send what you typed. I'm the Helper, and I can help you right here.\n\n${answer.text}`});
+        });
+    }
+
+    sendToAi (question, bubble) {
         bubble.appendChild(make('div.thinking', {role: 'img', 'aria-label': 'Thinking'}, make('i'), make('i'), make('i')));
-        this.question.value = '';
-
         const controller = new AbortController();
-        const reply = {stop: () => controller.abort()};
-        this.reply = reply;
-        this.updateComposer();
+        const stop = () => controller.abort();
+        this.aiView.setBusy(stop);
 
         // Redraw at most once per frame, however quickly the text arrives.
         let latest = '';
         let drawing = 0;
         const draw = unfinished => {
             drawing = 0;
-            return drawMessage(bubble, latest, {
-                unfinished,
-                onOpenSnippet: code => {
-                    this.openTranslator(code);
-                    this.showTab('blocks');
-                }
-            });
+            return this.draw(bubble, latest, unfinished);
         };
         const finish = () => {
             cancelAnimationFrame(drawing);
-            if (this.reply === reply) this.reply = null;
-            this.updateComposer();
+            if (this.aiView.stop === stop) this.aiView.setBusy(null);
         };
 
-        const {history} = this;
+        const {history, settings} = this;
+        const project = tryToRead(() => describeProject(this.runtime, this.targetId),
+            'The project could not be read. Ask the learner to describe their blocks.');
         return askTutor({
-            settings: this.settings,
+            settings,
             messages: buildMessages({
                 question,
-                project: this.describe(),
+                project: hidePrivateDetails(project),
                 history,
-                promptRole: this.settings.promptRole
+                promptRole: settings.promptRole
             }),
             signal: controller.signal,
             onText: soFar => {
@@ -544,10 +457,10 @@ class TutorPanel {
             if (stopped) bubble.appendChild(make('p.stopped', null, answer ? 'Stopped.' : 'Stopped before I could answer.'));
             if (answer) {
                 history.push({role: 'user', content: question}, {role: 'assistant', content: answer});
-                this.announcer.textContent = bubble.textContent;
+                this.aiView.announce(bubble.textContent);
             }
             // The chat may have been restarted while this was finishing.
-            if (history === this.history && !stopped) this.addChoices(suggestions);
+            if (history === this.history && !stopped) this.offerQuestions(suggestions);
         }, error => {
             finish();
             bubble.parentNode.classList.add('problem');
@@ -555,12 +468,18 @@ class TutorPanel {
             bubble.appendChild(make('p', {role: 'alert'}, error.message));
             if (error.detail) bubble.appendChild(make('p.detail', null, `For grown-ups: ${error.detail}`));
             if (history === this.history) {
-                this.addChoices(['Try again', 'Open settings'], label => {
-                    if (label === 'Try again') this.ask(question);
-                    else this.showSettings();
+                this.aiView.addChoices(['Try again', 'Open settings', 'Ask the Helper'], label => {
+                    if (label === 'Try again') this.askAi(question);
+                    else if (label === 'Open settings') this.showSettings();
+                    else this.askTheHelperInstead(question);
                 });
             }
         });
+    }
+
+    askTheHelperInstead (question) {
+        this.showTab('helper');
+        this.askHelper(question);
     }
 }
 

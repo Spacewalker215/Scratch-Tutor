@@ -144,24 +144,44 @@ class ScriptWriter {
         return text;
     }
 
-    /** Writes a block and everything attached below it, one block per line. */
+    /** Writes a block with everything inside it, one block per line. */
+    writeWhole (block, indent, lines, depth = 0) {
+        lines.push(`${indent}${this.write(block)}`);
+        const inputs = block.inputs || {};
+        const details = DETAILS[block.opcode];
+        if ((details && details.wraps) || inputs.SUBSTACK) {
+            this.writeInside(inputs.SUBSTACK, indent, lines, depth);
+            if (block.opcode === 'control_if_else') {
+                lines.push(`${indent}else`);
+                this.writeInside(inputs.SUBSTACK2, indent, lines, depth);
+            }
+            lines.push(`${indent}end`);
+        }
+        return lines;
+    }
+
+    /** Writes a block and everything attached below it. */
     writeStack (blockId, indent, lines, depth = 0) {
         let block = this.blocks.getBlock(blockId);
         while (block) {
-            lines.push(`${indent}${this.write(block)}`);
-            const inputs = block.inputs || {};
-            const details = DETAILS[block.opcode];
-            if ((details && details.wraps) || inputs.SUBSTACK) {
-                this.writeInside(inputs.SUBSTACK, indent, lines, depth);
-                if (block.opcode === 'control_if_else') {
-                    lines.push(`${indent}else`);
-                    this.writeInside(inputs.SUBSTACK2, indent, lines, depth);
-                }
-                lines.push(`${indent}end`);
-            }
+            this.writeWhole(block, indent, lines, depth);
             block = block.next ? this.blocks.getBlock(block.next) : null;
         }
         return lines;
+    }
+
+    /**
+     * Writes one block, with everything inside it but nothing below it.
+     * @param {string} blockId - the block.
+     * @param {number} [maxLines] - how much to show. The rest turns into a note that says there is more.
+     * @returns {string} the block in notation.
+     */
+    excerpt (blockId, maxLines = 8) {
+        const block = this.blocks.getBlock(blockId);
+        if (!block) return '';
+        const lines = this.writeWhole(block, '', []);
+        if (lines.length <= maxLines) return lines.join('\n');
+        return lines.slice(0, maxLines - 1).concat('// and more').join('\n');
     }
 
     writeInside (input, indent, lines, depth) {
@@ -279,4 +299,13 @@ const describeProject = (runtime, targetId = null) => {
     return lines.join('\n');
 };
 
-module.exports = {chooseTarget, describeProject, listTargets, nameOf};
+module.exports = {
+    ScriptWriter,
+    chooseTarget,
+    describeProject,
+    firstField,
+    inRound,
+    inSquare,
+    listTargets,
+    nameOf
+};
